@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+<meta name="theme-color" content="#1B1420">
+<meta name="robots" content="noindex">
+<title>Salm</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="logo.svg">
+<style>
+:root{--ink:#1B1420;--panel:#2A2030;--line:#43354B;--text:#F6EDEB;--dim:#B9A8B8;--salm:#FF7A66}
+*{box-sizing:border-box;margin:0}
+[hidden]{display:none!important}
+html,body{height:100%}
+body{background:var(--ink);color:var(--text);font:16px/1.5 Roboto,system-ui,sans-serif;display:flex;flex-direction:column;height:100dvh;overflow:hidden}
+button,textarea{font:inherit;color:inherit}
+button{cursor:pointer;border:0;min-height:48px}
+:focus-visible{outline:3px solid var(--salm);outline-offset:2px}
+header{display:flex;align-items:center;gap:12px;padding:calc(10px + env(safe-area-inset-top)) 16px 10px;border-bottom:1px solid var(--line)}
+header img{width:36px;height:36px;border-radius:10px}
+header b{font-size:18px;line-height:1.2;display:block}
+#status{font-size:13px;color:var(--dim)}
+#fresh{margin-left:auto;background:none;color:var(--dim);padding:0 8px}
+main{flex:1;overflow-y:auto;padding:20px 16px}
+#setup{max-width:440px;margin:4vh auto 0}
+#setup img{width:88px;height:88px;border-radius:24px;margin-bottom:20px}
+h1{font-size:32px;line-height:1.15;letter-spacing:-.02em;margin-bottom:8px}
+#setup p{color:var(--dim)}
+.brain{display:block;width:100%;text-align:left;background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:14px 16px;margin-top:12px}
+.brain b{display:block;font-size:17px}
+.brain span{color:var(--dim);font-size:14px}
+#pick{margin-top:20px}
+#pick small{display:block;margin-top:14px;color:var(--dim);font-size:14px}
+#load{margin-top:28px}
+#bar{height:10px;border-radius:5px;background:var(--panel);overflow:hidden;margin:10px 0}
+#bar i{display:block;height:100%;width:0;background:var(--salm)}
+#err{margin-top:20px;padding:14px 16px;border-radius:12px;background:var(--panel);overflow-wrap:anywhere}
+#log{max-width:680px;margin:0 auto;display:flex;flex-direction:column;gap:18px}
+.me{align-self:flex-end;max-width:85%;background:var(--salm);color:var(--ink);border-radius:18px 18px 4px 18px;padding:9px 14px;white-space:pre-wrap;overflow-wrap:anywhere}
+.ai{overflow-wrap:anywhere}
+.ai p+p,.ai p+ul,.ai ul+p,.ai pre{margin-top:8px}
+.ai ul{padding-left:20px}
+.ai code{font-family:monospace;font-size:14px;background:var(--panel);border-radius:4px;padding:1px 4px}
+.ai pre{background:var(--panel);border-radius:12px;padding:12px;overflow-x:auto}
+.ai pre code{padding:0;background:none}
+.speed{font-size:12px;color:var(--dim);margin-top:4px}
+form{display:flex;gap:8px;align-items:flex-end;padding:10px 12px calc(10px + env(safe-area-inset-bottom));border-top:1px solid var(--line)}
+textarea{flex:1;min-width:0;resize:none;height:48px;max-height:140px;background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:11px 14px}
+textarea::placeholder{color:var(--dim)}
+#send{background:var(--salm);color:var(--ink);font-weight:700;border-radius:16px;padding:0 18px}
+</style>
+</head>
+<body>
+<header hidden id="top"><img src="logo.svg" alt=""><div><b>Salm</b><span id="status" role="status"></span></div><button id="fresh">New chat</button></header>
+<main id="scroll">
+  <section id="setup">
+    <img src="logo.svg" alt="Salm logo">
+    <h1 id="title">Pick my brain</h1>
+    <p id="sub">It downloads once, then I run on your phone with no internet. Use Wi-Fi.</p>
+    <div id="pick">
+      <button class="brain" data-b="smart"><b>Smart</b><span>Gemma 3 1B, 806 MB. Better answers. Start here.</span></button>
+      <button class="brain" data-b="fast"><b>Fast</b><span>Qwen 2.5 0.5B, 491 MB. Quicker, but dumber.</span></button>
+      <small>Your messages never leave this phone.</small>
+    </div>
+    <div id="load" hidden><div id="bar"><i></i></div><p id="loadtext" role="status"></p></div>
+    <p id="err" role="alert" hidden></p>
+  </section>
+  <div id="log" hidden></div>
+</main>
+<form id="form" hidden><textarea id="input" rows="1" placeholder="Message Salm" aria-label="Message Salm" enterkeyhint="send"></textarea><button id="send">Send</button></form>
+
+<script type="module">
+import { Wllama, LoggerWithoutDebug } from './engine.js';
+
+/* ===== SALM'S PERSONALITY: edit this text to change how he talks ===== */
+const PERSONALITY = `You are Salm, a savage but loyal AI friend. Start with one short, funny roast about what the user said, then give real, correct help in simple words. Keep replies short. Never roast looks, family, religion or race. If the user is sad or in trouble, stop roasting and be kind. If you are not sure, say so.
+Example:
+User: how do i fix a missing semicolon
+Salm: One tiny dot beat you? Tragic. Put ; at the end of the line the error points to, or the line just above it.`;
+
+const BRAINS = {
+  smart: { repo: 'ggml-org/gemma-3-1b-it-GGUF', file: 'gemma-3-1b-it-Q4_K_M.gguf' },
+  fast:  { repo: 'Qwen/Qwen2.5-0.5B-Instruct-GGUF', file: 'qwen2.5-0.5b-instruct-q4_k_m.gguf' },
+};
+/* ===================================================================== */
+
+const $ = id => document.getElementById(id);
+const store = {
+  get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
+};
+let ai, chat = store.get('salm-chat', []), stopper = null, start = 0;
+
+// Install the offline helper. The first visit reloads once so the AI can use several CPU cores.
+async function prepare() {
+  if (!('serviceWorker' in navigator)) return;
+  await navigator.serviceWorker.register('sw.js');
+  await navigator.serviceWorker.ready;
+  if (!self.crossOriginIsolated && !sessionStorage.getItem('salm-reloaded')) {
+    sessionStorage.setItem('salm-reloaded', '1');
+    location.reload();
+    await new Promise(() => {});
+  }
+}
+
+async function wake(name) {
+  $('pick').hidden = $('err').hidden = true;
+  $('load').hidden = false;
+  $('title').textContent = 'Waking up';
+  $('sub').textContent = 'Keep this screen open.';
+  $('loadtext').textContent = 'Getting ready';
+  let lock;
+  try { lock = await navigator.wakeLock?.request('screen'); } catch {}
+  try {
+    navigator.storage?.persist?.();
+    ai = new Wllama({ default: new URL('engine.wasm', location.href).href }, { logger: LoggerWithoutDebug, allowOffline: true });
+    await ai.loadModelFromHF(BRAINS[name], {
+      n_ctx: 2048, n_parallel: 1,
+      n_gpu_layers: 0,
+      n_threads: Math.min(4, navigator.hardwareConcurrency || 2),
+      progressCallback: ({ loaded, total }) => {
+        const p = total ? loaded / total : 0;
+        document.querySelector('#bar i').style.width = p * 100 + '%';
+        $('loadtext').textContent = p < 1
+          ? `${Math.round(loaded / 1e6)} of ${Math.round(total / 1e6)} MB`
+          : 'Loading my brain. This can take a minute.';
+      },
+    });
+    store.set('salm-brain', name);
+    $('setup').hidden = true;
+    $('top').hidden = $('log').hidden = $('form').hidden = false;
+    setStatus('Ready, running on this phone');
+    draw();
+  } catch (e) {
+    try { await ai?.exit(); } catch {}
+    $('load').hidden = true;
+    $('pick').hidden = false;
+    $('title').textContent = 'That didn\u2019t work';
+    $('sub').textContent = 'Check your Wi-Fi and free storage, close other apps, then pick a brain again. A stopped download continues where it left off.';
+    $('err').textContent = 'Details: ' + (e?.message || e);
+    $('err').hidden = false;
+  } finally { lock?.release?.().catch(() => {}); }
+}
+
+const setStatus = t => { $('status').textContent = t; };
+const esc = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const inline = s => esc(s).split(/(`[^`]+`)/).map(p => p.length > 2 && p[0] === '`' ? `<code>${p.slice(1, -1)}</code>` : p.replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')).join('');
+function format(text) {
+  return text.split('```').map((part, i) => {
+    if (i % 2) return `<pre><code>${esc(part.replace(/^[\w+#-]*\n/, ''))}</code></pre>`;
+    let out = '', list = false;
+    for (const line of part.split('\n')) {
+      const b = line.match(/^\s*[*-]\s+(.*)/);
+      if (b && !list) { out += '<ul>'; list = true; }
+      if (!b && list) { out += '</ul>'; list = false; }
+      if (b) out += `<li>${inline(b[1])}</li>`;
+      else if (line.trim()) out += `<p>${inline(line.replace(/^#+\s*/, ''))}</p>`;
+    }
+    return out + (list ? '</ul>' : '');
+  }).join('');
+}
+function bubble(m) {
+  const d = document.createElement('div');
+  d.className = m.role === 'user' ? 'me' : 'ai';
+  if (m.role === 'user') d.textContent = m.content; else d.innerHTML = format(m.content);
+  $('log').append(d);
+  return d;
+}
+function draw() {
+  $('log').textContent = '';
+  if (chat.length) chat.forEach(bubble);
+  else bubble({ role: 'assistant', content: 'Oh great, it\u2019s you. What did you break this time?' });
+  toEnd();
+}
+const toEnd = () => { $('scroll').scrollTop = $('scroll').scrollHeight; };
+
+// The brain only remembers about 2,000 tokens, so old messages drop out in chunks.
+function recent() {
+  const size = () => chat.slice(start).reduce((n, m) => n + m.content.length, 0);
+  if (start > chat.length) start = 0;
+  if (size() > 3600) while (start < chat.length - 1 && size() > 1800) start++;
+  while (start < chat.length - 1 && chat[start].role !== 'user') start++;
+  return chat.slice(start).map(m => ({ role: m.role, content: m.content.slice(-3600) }));
+}
+
+async function ask(text) {
+  const mine = { role: 'user', content: text };
+  chat.push(mine); store.set('salm-chat', chat);
+  if (chat.length === 1) $('log').textContent = '';
+  bubble(mine);
+  const box = bubble({ role: 'assistant', content: '' });
+  toEnd();
+  const ctl = stopper = new AbortController();
+  $('send').textContent = 'Stop'; $('fresh').disabled = true;
+  setStatus('Thinking of an insult');
+  let reply = '', count = 0, t0 = 0, failed = '';
+  try {
+    await ai.createChatCompletion({
+      messages: [{ role: 'system', content: PERSONALITY }, ...recent()],
+      max_tokens: 400, temperature: 0.8, top_p: 0.9, top_k: 40, cache_prompt: true,
+      stream: true, abortSignal: ctl.signal,
+      onData: c => {
+        const t = c.choices?.[0]?.delta?.content;
+        if (!t) return;
+        if (!t0) { t0 = performance.now(); setStatus('Typing'); }
+        count++; reply += t;
+        const s = $('scroll'), low = s.scrollHeight - s.scrollTop - s.clientHeight < 80;
+        box.innerHTML = format(reply);
+        if (low) toEnd();
+      },
+    });
+  } catch (e) { if (!ctl.signal.aborted) failed = e?.message || String(e); }
+  if (reply.trim()) {
+    chat.push({ role: 'assistant', content: reply }); store.set('salm-chat', chat);
+    const sec = (performance.now() - t0) / 1000;
+    if (count > 4 && sec > 0) {
+      const d = document.createElement('div'); d.className = 'speed';
+      d.textContent = `${(count / sec).toFixed(1)} tokens per second`; box.append(d);
+    }
+  } else {
+    chat.pop(); store.set('salm-chat', chat);
+    box.textContent = failed ? '' : 'Stopped before I could answer.';
+  }
+  if (failed) { const p = document.createElement('p'); p.textContent = 'My brain crashed. Close and reopen the app, then send that again. Details: ' + failed; box.append(p); }
+  stopper = null; $('send').textContent = 'Send'; $('fresh').disabled = false;
+  setStatus(failed ? 'Crashed' : 'Ready, running on this phone');
+  toEnd();
+}
+
+const fit = () => { const i = $('input'); i.style.height = '48px'; i.style.height = Math.min(140, i.scrollHeight + 2) + 'px'; };
+$('input').addEventListener('input', fit);
+$('input').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!stopper) $('form').requestSubmit(); } });
+$('form').addEventListener('submit', e => {
+  e.preventDefault();
+  if (stopper) return stopper.abort();
+  const t = $('input').value.trim();
+  if (!t) return;
+  $('input').value = ''; fit(); ask(t);
+});
+$('fresh').addEventListener('click', () => {
+  if (chat.length && !confirm('Delete this chat and start a new one?')) return;
+  chat = []; start = 0; store.set('salm-chat', chat); draw();
+});
+document.querySelectorAll('.brain').forEach(b => b.addEventListener('click', () => wake(b.dataset.b)));
+
+await prepare().catch(() => {});
+const saved = store.get('salm-brain');
+if (BRAINS[saved]) wake(saved);
+</script>
+</body>
+</html>
